@@ -1,4 +1,5 @@
 import TileState from '../../../../../src/ol/TileState.js';
+import Projection from '../../../../../src/ol/proj/Projection.js';
 import {get} from '../../../../../src/ol/proj.js';
 import GeoTIFFSource from '../../../../../src/ol/source/GeoTIFF.js';
 
@@ -193,6 +194,68 @@ describe('ol/source/GeoTIFF', function () {
         });
         tile.load();
       });
+    });
+  });
+
+  describe('normalizeExtent', function () {
+    it('wraps extents entirely outside the canonical domain', function () {
+      const projection = new Projection({
+        code: 'moon',
+        units: 'm',
+      });
+      const radius = 1737400;
+      const halfCircumference = Math.PI * radius;
+      const extent = [
+        halfCircumference + 500,
+        -1000,
+        halfCircumference + 1500,
+        1000,
+      ];
+      const origin = [halfCircumference + 500, 0];
+      const geoKeys = {
+        GeogSemiMajorAxisGeoKey: radius,
+      };
+      const result = GeoTIFFSource.prototype.normalizeExtent.call(
+        {},
+        {
+          extent,
+          origin,
+          projection,
+          geoKeys,
+        },
+      );
+      const delta = -2 * Math.PI * radius;
+      const expectedExtent = [
+        extent[0] + delta,
+        extent[1],
+        extent[2] + delta,
+        extent[3],
+      ];
+      expect(result.extent).to.eql(expectedExtent);
+      expect(result.origin).to.eql([origin[0] + delta, origin[1]]);
+      expect(projection.getExtent()).to.eql(expectedExtent);
+      expect(projection.getWorldExtent()).to.eql([-180, -90, 180, 90]);
+    });
+
+    it('returns the original extent when no wrapping is necessary', function () {
+      const projection = new Projection({
+        code: 'custom',
+        units: 'degrees',
+      });
+      const extent = [-1000, -10, 1000, 10];
+      const origin = [-1000, 0];
+      const result = GeoTIFFSource.prototype.normalizeExtent.call(
+        {},
+        {
+          extent,
+          origin,
+          projection,
+        },
+      );
+      expect(result.extent).to.eql(extent);
+      expect(result.origin).to.eql(origin);
+      expect(projection.getExtent()).to.be(undefined);
+      expect(projection.getWorldExtent()).to.be(undefined);
     });
   });
 });

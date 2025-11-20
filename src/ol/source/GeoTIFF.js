@@ -117,6 +117,7 @@ const STATISTICS_MAXIMUM = 'STATISTICS_MAXIMUM';
 const STATISTICS_MINIMUM = 'STATISTICS_MINIMUM';
 
 const defaultTileSize = 256;
+const DEGREES_PER_RADIAN = 180 / Math.PI;
 
 /**
  * @typedef {import("geotiff").GeoTIFFImage} GeoTIFFImage
@@ -174,6 +175,32 @@ function getResolutions(image, referenceImage) {
       referenceImage.getHeight() / image.getHeight(),
     ];
   }
+}
+
+/**
+ * @param {import("../proj/Projection.js").default|null} projection Projection.
+ * @param {GeoKeys} [geoKeys] GeoTIFF GeoKeys.
+ * @return {number|undefined} The radius in projection units.
+ */
+function getExtentNormalizationRadius(projection, geoKeys) {
+  if (projection) {
+    const metersPerUnit = projection.getMetersPerUnit
+      ? projection.getMetersPerUnit()
+      : undefined;
+    const units = projection.getUnits ? projection.getUnits() : undefined;
+    if (metersPerUnit && units === 'degrees') {
+      return metersPerUnit * DEGREES_PER_RADIAN;
+    }
+    if (metersPerUnit && units === 'radians') {
+      return metersPerUnit;
+    }
+  }
+  if (geoKeys) {
+    return (
+      geoKeys.GeogSemiMajorAxisGeoKey || geoKeys.GeogSemiMinorAxisGeoKey
+    );
+  }
+  return undefined;
 }
 
 /**
@@ -564,6 +591,54 @@ class GeoTIFFSource extends DataTile {
   }
 
   /**
+   * Normalize the calculated extent and origin. Override in subclasses to
+   * implement custom wrapping logic.
+   * @param {Object} options Options.
+   * @param {import("../extent.js").Extent} [options.extent] Calculated extent.
+   * @param {import("../coordinate.js").Coordinate} [options.origin] Calculated origin.
+   * @param {import("../proj/Projection.js").default|null} [options.projection] Projection.
+   * @param {GeoKeys} [options.geoKeys] GeoTIFF GeoKeys.
+   * @return {{extent: import("../extent.js").Extent|undefined, origin: import("../coordinate.js").Coordinate|undefined}}
+   *     Normalized extent and origin.
+   * @protected
+   */
+  normalizeExtent(options) {
+    let extent = options.extent;
+    let origin = options.origin;
+    const projection = options.projection || null;
+    if (!extent) {
+      return {extent, origin};
+    }
+
+    const radius = getExtentNormalizationRadius(projection, options.geoKeys);
+    if (!radius || !isFinite(radius)) {
+      return {extent, origin};
+    }
+
+    const halfCircumference = Math.PI * radius;
+    if (extent[0] >= halfCircumference || extent[2] <= -halfCircumference) {
+      const delta =
+        extent[0] >= halfCircumference
+          ? -2 * halfCircumference
+          : 2 * halfCircumference;
+      extent = [extent[0] + delta, extent[1], extent[2] + delta, extent[3]];
+      if (origin) {
+        origin = [origin[0] + delta, origin[1]];
+      }
+      if (projection) {
+        if (projection.setExtent) {
+          projection.setExtent(extent);
+        }
+        if (projection.setWorldExtent) {
+          projection.setWorldExtent([-180, -90, 180, 90]);
+        }
+      }
+    }
+
+    return {extent, origin};
+  }
+
+  /**
    * Configure the tile grid based on images within the source GeoTIFFs.  Each GeoTIFF
    * must have the same internal tiled structure.
    * @param {Array<Array<GeoTIFFImage>>} sources Each source is a list of images
@@ -580,6 +655,7 @@ class GeoTIFFSource extends DataTile {
     const nodataValues = new Array(sources.length);
     const metadata = new Array(sources.length);
     let minZoom = 0;
+    let referenceGeoKeys;
 
     const sourceCount = sources.length;
     for (let sourceIndex = 0; sourceIndex < sourceCount; ++sourceIndex) {
@@ -611,6 +687,9 @@ class GeoTIFFSource extends DataTile {
 
       for (let imageIndex = 0; imageIndex < imageCount; ++imageIndex) {
         const image = images[imageIndex];
+        if (!referenceGeoKeys && image.geoKeys) {
+          referenceGeoKeys = image.geoKeys;
+        }
         const nodataValue = image.getGDALNoData();
         metadata[sourceIndex][imageIndex] = image.getGDALMetadata(0);
         nodataValues[sourceIndex][imageIndex] = nodataValue;
@@ -728,6 +807,15 @@ class GeoTIFFSource extends DataTile {
       this.determineProjection(sources);
     }
     this.determineTransformMatrix(sources);
+
+    const normalizedExtent = this.normalizeExtent({
+      extent: extent,
+      origin: origin,
+      projection: this.getProjection(),
+      geoKeys: referenceGeoKeys,
+    });
+    extent = normalizedExtent.extent;
+    origin = normalizedExtent.origin;
 
     this.samplesPerPixel_ = samplesPerPixel;
     this.nodataValues_ = nodataValues;
